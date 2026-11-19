@@ -1,0 +1,11 @@
+too-many-lines-threshold = 30
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 5
+max-fn-params-bools = 2
+max-struct-bools = 2
+enum-variant-size-threshold = 128
+type-complexity-threshold = 200
+stack-size-threshold = 16384
+avoid-breaking-exported-api = false
+# ".." keeps clippy's built-in defaults; extend with project-specific names
+doc-valid-idents = ["..", "OpenPGP", "OpenSSL", "OpenShift"]

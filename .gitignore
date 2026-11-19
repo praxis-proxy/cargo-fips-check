@@ -1,0 +1,8 @@
+# Cargo build output
+target
+
+# Rustfmt backup files
+**/*.rs.bk
+
+# Lockfiles cargo writes when the tests resolve the fixture projects
+tests/fixtures/*/Cargo.lock

@@ -1,0 +1,228 @@
+name: FIPS check
+description: >-
+  Build a Rust project's FIPS container image on Red Hat UBI and gate it the
+  way Red Hat does: signed, digest-pinned base images, the cargo-fips-check
+  compliance report, and Red Hat's scanner (openshift/check-payload) with
+  warnings fatal. Runs on a GitHub-hosted Ubuntu runner; no RHEL host needed.
+
+# The steps, in order. Each can be turned off by its input.
+#
+#   1. install cargo-fips-check from this action's own revision
+#   2. dependency report from the checkout (cargo fips-check report --deps-only)
+#   3. build check-payload at a pinned revision; fetch the OpenShift CLI it insists on
+#   4. tell podman where Red Hat's signatures live; verify every base image
+#   5. build the report stage and run it (the full report, inside UBI)
+#   6. build the runtime image, run the smoke command, scan it
+#   7. optionally save the image so another job can test this exact build
+#
+# The Containerfile is the project's own; templates/Containerfile.fips in this
+# repository is the recipe the defaults below expect.
+
+inputs:
+  working-directory:
+    description: The workspace root, where fips-check.toml and the Containerfile live.
+    default: "."
+  containerfile:
+    description: The FIPS Containerfile, relative to working-directory.
+    default: Containerfile.fips
+  base-images:
+    description: >-
+      Digest-pinned registry.access.redhat.com references the Containerfile
+      builds on, one per line. Each must be signed by Red Hat.
+    required: true
+  verify-pins:
+    description: >-
+      Also check that the Containerfile consumes these digests (--pinned-in).
+      Needs the stage layout of templates/Containerfile.fips; set to "false"
+      for another layout.
+    default: "true"
+  deps-report:
+    description: Run the dependency-only report from the checkout first.
+    default: "true"
+  report-args:
+    description: Extra arguments for the dependency-only report (--package, --features, --config).
+    default: ""
+  report-target:
+    description: The Containerfile stage that runs the full report; empty to skip it.
+    default: report
+  runtime-target:
+    description: The Containerfile stage that is the shipped image.
+    default: runtime
+  build-args:
+    description: Extra arguments for both podman builds (for example --build-arg lines), on one line.
+    default: ""
+  image:
+    description: The name and tag the runtime image is built as.
+    default: localhost/fips-check:ci
+  smoke:
+    description: >-
+      A shell command that proves the image starts; $IMAGE holds the image
+      name. Empty to skip.
+    default: ""
+  scan:
+    description: Scan the runtime image with check-payload, warnings fatal.
+    default: "true"
+  check-payload-rev:
+    description: The openshift/check-payload commit to build (its Rust support, PR 360).
+    default: 1ce4e04ed214b98997797ce19a2442f794632e65
+  oc-url:
+    description: The OpenShift CLI archive check-payload requires on PATH.
+    default: https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/4.21.33/openshift-client-linux-amd64-rhel9-4.21.33.tar.gz
+  oc-sha256:
+    description: The SHA-256 of that archive, from the release's signed sha256sum.txt.
+    default: 59b83765c889d9ae8b05ead5e2a4559d913bb24fd9065ab3c08279317da52f67
+  go-version:
+    description: The Go toolchain that builds check-payload.
+    default: "1.26"
+  save-image:
+    description: >-
+      A path to save the runtime image to (with its id in PATH.id), so a later
+      job can load and test the exact image that was scanned. Empty to skip.
+    default: ""
+
+outputs:
+  image:
+    description: The runtime image that was built and scanned.
+    value: ${{ inputs.image }}
+  image-id:
+    description: The id of that image.
+    value: ${{ steps.image.outputs.id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-fips-check
+      shell: bash
+      run: |
+        dpkg -s libssl-dev pkg-config >/dev/null 2>&1 \
+          || { sudo apt-get update -q && sudo apt-get install -y -q libssl-dev pkg-config; }
+        cargo install --locked --path "$GITHUB_ACTION_PATH"
+
+    - name: Dependency graph and source guards
+      if: inputs.deps-report == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        REPORT_ARGS: ${{ inputs.report-args }}
+      run: |
+        # Word-splitting is intended: REPORT_ARGS holds separate arguments.
+        # shellcheck disable=SC2086
+        cargo fips-check report --deps-only $REPORT_ARGS
+
+    - name: Set up Go (builds Red Hat's scanner)
+      if: inputs.scan == 'true'
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Build check-payload and fetch the OpenShift CLI
+      if: inputs.scan == 'true'
+      shell: bash
+      env:
+        CHECK_PAYLOAD_REV: ${{ inputs.check-payload-rev }}
+        OC_URL: ${{ inputs.oc-url }}
+        OC_SHA256: ${{ inputs.oc-sha256 }}
+      run: |
+        set -euo pipefail
+        tools="$RUNNER_TEMP/fips-check-tools"
+        mkdir -p "$tools/check-payload" "$tools/bin"
+        # Fetched by commit, so a rewrite of the upstream branch cannot change what is built.
+        git -C "$tools/check-payload" init --quiet
+        git -C "$tools/check-payload" fetch --quiet --depth 1 https://github.com/openshift/check-payload "$CHECK_PAYLOAD_REV"
+        git -C "$tools/check-payload" checkout --quiet FETCH_HEAD
+        (cd "$tools/check-payload" && CGO_ENABLED=0 go build -o "$tools/bin/check-payload" .)
+        # check-payload refuses to start without oc, although an image scan never runs it.
+        curl -sSfL -o "$tools/oc.tar.gz" "$OC_URL"
+        echo "$OC_SHA256  $tools/oc.tar.gz" | sha256sum -c
+        tar xzf "$tools/oc.tar.gz" -C "$tools/bin" oc
+        echo "$tools/bin" >> "$GITHUB_PATH"
+
+    - name: Verify the Red Hat base images are signed by Red Hat
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        BASE_IMAGES: ${{ inputs.base-images }}
+        CONTAINERFILE: ${{ inputs.containerfile }}
+        VERIFY_PINS: ${{ inputs.verify-pins }}
+      run: |
+        set -euo pipefail
+        # Ubuntu's podman ships no registries.d entry for Red Hat's registry;
+        # without one every Red Hat image looks unsigned.
+        cargo fips-check signature-store --install
+        verified=0
+        while IFS= read -r image; do
+          [ -n "$image" ] || continue
+          if [ "$VERIFY_PINS" = "true" ]; then
+            cargo fips-check verify-image --pinned-in "$CONTAINERFILE" "$image"
+          else
+            cargo fips-check verify-image "$image"
+          fi
+          verified=$((verified + 1))
+        done <<< "$BASE_IMAGES"
+        [ "$verified" -gt 0 ] || { echo "::error::base-images names no image to verify"; exit 1; }
+
+    - name: Build on UBI and print the compliance report
+      if: inputs.report-target != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CONTAINERFILE: ${{ inputs.containerfile }}
+        TARGET: ${{ inputs.report-target }}
+        BUILD_ARGS: ${{ inputs.build-args }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086
+        podman build -f "$CONTAINERFILE" --target "$TARGET" $BUILD_ARGS -t localhost/fips-check-report:ci .
+        podman run --rm localhost/fips-check-report:ci
+
+    - name: Build the runtime image
+      id: image
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        CONTAINERFILE: ${{ inputs.containerfile }}
+        TARGET: ${{ inputs.runtime-target }}
+        BUILD_ARGS: ${{ inputs.build-args }}
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086
+        podman build -f "$CONTAINERFILE" --target "$TARGET" $BUILD_ARGS -t "$IMAGE" .
+        echo "id=$(podman image inspect --format '{{.Id}}' "$IMAGE")" >> "$GITHUB_OUTPUT"
+
+    - name: Run the image once
+      if: inputs.smoke != ''
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        SMOKE: ${{ inputs.smoke }}
+      run: bash -euo pipefail -c "$SMOKE"
+
+    - name: Scan the image with check-payload (warnings fatal)
+      if: inputs.scan == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        set -euo pipefail
+        # The scanner mounts the image from podman's store, which needs the
+        # user namespace when podman is rootless. --fail-on-warnings makes an
+        # inconclusive verdict (a binary without a crate manifest) fail, as
+        # Red Hat's gated scans do.
+        unshare=""
+        [ "$(id -u)" = 0 ] || unshare="podman unshare"
+        $unshare check-payload scan image --spec "containers-storage:$IMAGE" --fail-on-warnings
+
+    - name: Save the image for another job
+      if: inputs.save-image != ''
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        ARCHIVE: ${{ inputs.save-image }}
+        IMAGE_ID: ${{ steps.image.outputs.id }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$ARCHIVE")"
+        podman save --output "$ARCHIVE" "$IMAGE"
+        echo "$IMAGE_ID" > "$ARCHIVE.id"

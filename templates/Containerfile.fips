@@ -1,0 +1,141 @@
+# syntax=docker/dockerfile:1
+
+# ------------------------------------------------------------------------------
+# FIPS build of a Rust binary on Red Hat Universal Base Image 9
+# ------------------------------------------------------------------------------
+#
+# A template: copy it to the root of your workspace and replace `my-app` (the
+# package and the binary it produces) and the feature list. It is the recipe
+# `cargo fips-check verify-image --pinned-in` and the cargo-fips-check action
+# expect: four stages with these names, and both base images pinned by the
+# digest arguments below.
+#
+#   toolchain  Red Hat's own Rust toolchain and OpenSSL on ubi9/ubi, with
+#              cargo-auditable and cargo-fips-check; no sources
+#   builder    builds the FIPS feature set in that toolchain
+#   report     runs `cargo fips-check report` on that binary and keeps the
+#              result; run the image to print it and get its exit status
+#   runtime    the shippable image on ubi9/ubi-minimal
+#
+# Verify new digests with `cargo fips-check verify-image` before changing them.
+
+ARG UBI9_DIGEST=sha256:a4b9ec09b1e790a53ef25b7777c539976abe519248264298e5194dcbceac8c31
+ARG UBI9_MINIMAL_DIGEST=sha256:8ebe2ad8fdf3cab3e5a53c1edc69194c98209cfadab24b884f4ad9ebcf7bbbfc
+
+# The features the shipped binary is built with, without defaults: leave out
+# every feature that brings its own cryptography.
+ARG CARGO_FEATURES=""
+# Red Hat's rust-toolset may trail the workspace's rust-version.
+ARG CARGO_ARGS="--ignore-rust-version"
+
+# ------------------------------------------------------------------------------
+# Stage 1: Red Hat's toolchain
+# ------------------------------------------------------------------------------
+
+FROM registry.access.redhat.com/ubi9/ubi@${UBI9_DIGEST} AS toolchain
+
+# Everything comes from Red Hat's UBI repositories (GPG-checked by dnf):
+#   rust-toolset   Red Hat's rustc and cargo
+#   openssl-devel  headers so openssl-sys links the system libcrypto
+RUN dnf install -y --setopt=install_weak_deps=False \
+        rust-toolset openssl-devel gcc gcc-c++ make git \
+    && dnf clean all
+
+# Never vendor OpenSSL; the system library is the validated module.
+ENV OPENSSL_NO_VENDOR=1 \
+    CARGO_HOME=/cargo \
+    PATH=/cargo/bin:$PATH
+
+# cargo-auditable embeds the list of crates compiled into the binary, the
+# manifest Red Hat's scanner reads to find pure-Rust cryptography that leaves
+# no symbol. cargo-fips-check writes the report. Pin both: a version for the
+# first, a release tag or commit for the second.
+ARG CARGO_AUDITABLE_VERSION=0.7.6
+ARG CARGO_FIPS_CHECK_REV=refs/heads/main
+RUN --mount=type=cache,id=fips-registry,target=/cargo/registry \
+    cargo install cargo-auditable --version "${CARGO_AUDITABLE_VERSION}" --locked \
+    && cargo install --locked --git https://github.com/praxis-proxy/cargo-fips-check \
+        --rev "${CARGO_FIPS_CHECK_REV}" cargo-fips-check
+
+WORKDIR /src
+
+# ------------------------------------------------------------------------------
+# Stage 2: build the FIPS feature set
+# ------------------------------------------------------------------------------
+
+FROM toolchain AS builder
+
+# The whole workspace, so the build resolves the committed lockfile as is.
+# Keep build output and secrets out with a .dockerignore.
+COPY . .
+
+ARG CARGO_FEATURES
+ARG CARGO_ARGS
+
+# The embedded manifest must list exactly the crates compiled in. On a stable
+# toolchain cargo-auditable derives it from `cargo metadata`, which activates
+# weak features the build never enables and unifies features across workspace
+# members; the scanner fails on a denied crate's name alone. Cargo's SBOM
+# precursor is the exact list but unstable (-Zsbom): RUSTC_BOOTSTRAP=1 lets
+# Red Hat's stable cargo accept the flag, and the env overrides hand rustc and
+# every build script RUSTC_BOOTSTRAP=-1, which forbids unstable features, so
+# the code compiled is the stable code. Drop this once cargo's `build.sbom` is
+# stable (rust-lang/cargo#13709).
+#
+# cargo before 1.99 does not relink a binary when only the SBOM setting
+# changed (rust-lang/cargo#15695), so the old binary in the cached target goes
+# first.
+RUN --mount=type=cache,id=fips-registry,target=/cargo/registry \
+    --mount=type=cache,id=fips-target,target=/src/target \
+    cargo clean --locked --release -p my-app \
+    && RUSTC_BOOTSTRAP=1 CARGO_BUILD_SBOM=true \
+       cargo auditable -Zsbom \
+        --config 'env.RUSTC_BOOTSTRAP.value="-1"' \
+        --config 'env.RUSTC_BOOTSTRAP.force=true' \
+        build --release --locked -p my-app \
+        --no-default-features --features "${CARGO_FEATURES}" ${CARGO_ARGS} \
+    && mkdir -p /fips \
+    && cp target/release/my-app /fips/my-app
+
+# ------------------------------------------------------------------------------
+# Stage 3: compliance report
+# ------------------------------------------------------------------------------
+
+# Only built when this stage is the target, so publishing the runtime image
+# never runs it. The report runs at build time, while the cargo cache is
+# mounted, so `cargo tree` can resolve the graph offline. The exit status is
+# kept so the image can be run to print the report and fail accordingly. A run
+# that wrote no report fails the build instead, so the failure is not cached.
+FROM builder AS report
+
+ARG CARGO_FEATURES
+
+RUN --mount=type=cache,id=fips-registry,target=/cargo/registry \
+    cargo fips-check report /fips/my-app --package my-app \
+        --features "${CARGO_FEATURES}" --offline --out /fips/report.txt; \
+    status=$?; \
+    [ -f /fips/report.txt ] || exit "$status"; \
+    echo "$status" > /fips/status
+
+CMD ["sh", "-c", "cat /fips/report.txt; exit $(cat /fips/status)"]
+
+# ------------------------------------------------------------------------------
+# Stage 4: runtime
+# ------------------------------------------------------------------------------
+
+FROM registry.access.redhat.com/ubi9/ubi-minimal@${UBI9_MINIMAL_DIGEST} AS runtime
+
+# ubi9/ubi-minimal already ships what the binary needs at runtime, all from
+# Red Hat: openssl-libs (libcrypto.so.3, libssl.so.3), the FIPS provider
+# module (openssl-fips-provider-so) and ca-certificates. Nothing is installed
+# here, so the image stays exactly what Red Hat signed plus the binary.
+#
+# ubi-minimal has no useradd; add the unprivileged user directly.
+RUN echo 'app:x:1001:1001:app:/nonexistent:/sbin/nologin' >> /etc/passwd \
+    && echo 'app:x:1001:' >> /etc/group
+
+COPY --from=builder --chown=root:root --chmod=0555 /fips/my-app /usr/local/bin/my-app
+
+USER 1001:1001
+
+ENTRYPOINT ["my-app"]
