@@ -50,7 +50,7 @@ ENV OPENSSL_NO_VENDOR=1 \
 # manifest Red Hat's scanner reads to find pure-Rust cryptography that leaves
 # no symbol. cargo-fips-check writes the report. Pin both: a version for the
 # first, a release tag or commit for the second.
-ARG CARGO_AUDITABLE_VERSION=0.7.6
+ARG CARGO_AUDITABLE_VERSION=0.7.8
 ARG CARGO_FIPS_CHECK_REV=refs/heads/main
 RUN --mount=type=cache,id=fips-registry,target=/cargo/registry \
     cargo install cargo-auditable --version "${CARGO_AUDITABLE_VERSION}" --locked \
