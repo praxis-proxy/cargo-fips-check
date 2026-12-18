@@ -4,12 +4,9 @@ Check that a Rust binary does all of its cryptography through the system
 OpenSSL FIPS module on Red Hat Enterprise Linux, and gate it in CI the way
 Red Hat gates its own payloads.
 
-It answers one question on every pull request, on a standard GitHub runner:
-**is what we ship made only of validated cryptography?** It does not certify
-anything. A clean result means the build is structurally ready: it delegates
-every cryptographic operation to Red Hat's validated module and would pass
-Red Hat's scanner. What the binary does on a host in FIPS mode still has to be
-proven on such a host; `host-check` covers the host's side of that.
+The report runs structural checks on a standard GitHub runner. Run Red Hat's
+scanner on the image and use `host-check` to collect runtime evidence on a
+FIPS-enabled RHEL host.
 
 Scope: Rust binaries, built on UBI 9, linking the system `libcrypto.so.3`.
 
@@ -37,6 +34,16 @@ support, PR 360), so a clean report predicts a clean scan.
 | `cargo fips-check verify-image [--pinned-in CONTAINERFILE] REFERENCE` | Refuses a base image that is not digest-pinned, not from `registry.access.redhat.com`, or not signed by Red Hat's release key. `--pinned-in` also checks that the Containerfile consumes that digest (it expects the layout of `templates/Containerfile.fips`). Needs podman and gnupg. |
 | `cargo fips-check signature-store [--install]` | Whether podman knows where Red Hat's signatures live. Debian and Ubuntu, GitHub's runners included, ship no entry; `--install` adds one for the current user. |
 | `cargo fips-check host-check [--image IMAGE] [--require-certified] [--out FILE] [--json FILE]` | On a RHEL host: attest the kernel flag, the boot parameter, the crypto policy and the module OpenSSL loads; with `--image`, the build of `fips.so` the image carries, looked up against NIST's list. |
+
+Run `cargo fips-check host-check --image IMAGE --require-certified` on the
+deployment host with the deployed image. The flag requires both module
+versions to match active CMVP certificates in the bundled list.
+Provider `3.0.7-cda111b5812c30d4` is covered by active
+[CMVP certificate #5573](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5573).
+Provider `3.0.7-395c1a240fbfffd8` is listed on historical
+[CMVP certificate #4857](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/4857).
+Use the [#5573 security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5573.pdf)
+to verify the operating environment, package and approved mode.
 
 ## Install
 

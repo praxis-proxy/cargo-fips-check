@@ -15,8 +15,8 @@
 //!
 //! The result is an attestation: text on standard output (and `--out`), JSON
 //! with `--json`, one `FAIL` per unmet requirement and exit status 1 when
-//! there is any. A module build that is in validation is a `WARN` unless
-//! `--require-certified` makes it a failure.
+//! there is any. A module build without an active certificate in the bundled
+//! list is a `WARN` unless `--require-certified` makes it a failure.
 
 use std::{path::PathBuf, process::Command};
 
@@ -47,7 +47,7 @@ pub(crate) struct Args {
     image: Option<String>,
 
     /// Fail unless every module found is on an active certificate; without
-    /// it a module in validation is a warning.
+    /// it a version without an active certificate is a warning.
     #[arg(long)]
     require_certified: bool,
 
@@ -540,6 +540,34 @@ mod tests {
         blob.extend_from_slice(b"3.0.7-cda111b5812c30d4\0");
         assert_eq!(module_version(&blob).as_deref(), Some("3.0.7-cda111b5812c30d4"));
         assert_eq!(module_version(b"3.0.7 without a hash"), None);
+    }
+
+    #[test]
+    fn the_active_module_satisfies_strict_attestation() {
+        let mut attestation = Attestation::default();
+        module_verdict(&mut attestation, "host", "3.0.7-cda111b5812c30d4", true);
+        assert_eq!(attestation.failures, 0);
+        assert_eq!(attestation.warnings, 0);
+        assert_eq!(attestation.facts["host.module.certified"], true);
+        let text = attestation.text();
+        assert!(text.contains("active CMVP certificate #5573"), "{text}");
+    }
+
+    #[test]
+    fn the_historical_module_warns_by_default_and_fails_strict_attestation() {
+        let mut permissive = Attestation::default();
+        module_verdict(&mut permissive, "image", "3.0.7-395c1a240fbfffd8", false);
+        assert_eq!(permissive.warnings, 1);
+        assert_eq!(permissive.failures, 0);
+        assert_eq!(permissive.facts["image.module.certified"], false);
+
+        let mut strict = Attestation::default();
+        module_verdict(&mut strict, "image", "3.0.7-395c1a240fbfffd8", true);
+        assert_eq!(strict.warnings, 0);
+        assert_eq!(strict.failures, 1);
+        assert_eq!(strict.facts["image.module.certified"], false);
+        let text = strict.text();
+        assert!(text.contains("historical certificate #4857"), "{text}");
     }
 
     #[test]

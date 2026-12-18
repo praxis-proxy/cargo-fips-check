@@ -43,6 +43,14 @@ fn a_project_without_cryptography_or_configuration_is_clean() {
         text.contains("ok    no denied crate in the graph"),
         "the graph was checked, not skipped:\n{text}"
     );
+    assert!(
+        text.contains("cargo fips-check host-check --image IMAGE --require-certified"),
+        "the report points to the deployed module check:\n{text}"
+    );
+    assert!(
+        !text.contains("CMVP #4857"),
+        "a dependency report must not identify a historical module as validated:\n{text}"
+    );
 }
 
 #[test]
