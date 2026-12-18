@@ -89,7 +89,7 @@ fn a_full_report_without_a_binary_fails_closed() {
     );
 }
 
-/// Give the child process a local Podman stand-in that records every probe.
+/// A child-only Podman fixture keeps parallel tests independent of the local image store.
 #[cfg(unix)]
 fn record_image_probes(dir: &std::path::Path) {
     use std::{fs, os::unix::fs::PermissionsExt as _};
@@ -133,7 +133,7 @@ fn every_image_probe_uses_the_recorded_local_id() {
     }
 }
 
-/// Check both the supplied reference and the ID in the operator's report.
+/// Operators need both the original tag and the ID it resolved to when a release moves the tag.
 #[cfg(unix)]
 fn check_recorded_identity(dir: &std::path::Path, image_id: &str) {
     let report = std::fs::read(dir.join("result.json")).expect("read report");

@@ -35,11 +35,17 @@ support, PR 360), so a clean report predicts a clean scan.
 | `cargo fips-check signature-store [--install]` | Whether podman knows where Red Hat's signatures live. Debian and Ubuntu, GitHub's runners included, ship no entry; `--install` adds one for the current user. |
 | `cargo fips-check host-check [--image IMAGE] [--require-certified] [--out FILE] [--json FILE]` | On a RHEL host: attest the kernel flag, the boot parameter, the crypto policy and the module OpenSSL loads; with `--image`, the build of `fips.so` the image carries, looked up against NIST's list. |
 
-Run `cargo fips-check host-check --image IMAGE --require-certified` on the
-deployment host with the deployed image. Each probe uses the local image ID
-that Podman resolved at the start of the check. Compare `image.id` in the
-JSON report with the deployed image ID. The flag requires both module
-versions to match active CMVP certificates in the bundled list.
+On the deployment host, replace `IMAGE` with the deployed image reference.
+
+```console
+cargo fips-check host-check --image IMAGE --require-certified --json attestation.json
+```
+
+Podman resolves the reference once. Each probe uses that local image ID.
+Compare `facts["image.id"]` in `attestation.json` with the deployed image ID.
+With `--require-certified`, the host and image module versions must both
+match active CMVP certificates in the bundled list.
+
 Provider `3.0.7-cda111b5812c30d4` is covered by active
 [CMVP certificate #5573](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5573).
 Provider `3.0.7-395c1a240fbfffd8` is listed on historical
