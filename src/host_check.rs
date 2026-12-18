@@ -363,24 +363,24 @@ fn module_verdict(attestation: &mut Attestation, subject: &str, version: &str, r
 /// build it carries.
 fn image_checks(attestation: &mut Attestation, image: &str, require_certified: bool) {
     attestation.section(&format!("Image {image}"));
-    match image_id(image) {
-        Ok(id) => {
-            attestation.info(&format!("image id: {id}"));
-            attestation.fact("image.reference", image);
-            attestation.fact("image.id", id);
-        },
+    let id = match image_id(image) {
+        Ok(id) => id,
         Err(reason) => {
             attestation.fail(&reason);
             return;
         },
-    }
-    match run_in_image(image, &["cat", "/etc/redhat-release"]) {
+    };
+    attestation.info(&format!("image id: {id}"));
+    attestation.fact("image.reference", image);
+    attestation.fact("image.id", id.as_str());
+    // A release can move the tag between probes. Check only the local image we recorded.
+    match run_in_image(&id, &["cat", "/etc/redhat-release"]) {
         Ok(release) => attestation.info(&format!("release: {}", String::from_utf8_lossy(&release).trim())),
         Err(reason) => attestation.warn(&reason),
     }
-    image_crypto_policy(attestation, image);
-    image_packages(attestation, image);
-    image_module(attestation, image, require_certified);
+    image_crypto_policy(attestation, &id);
+    image_packages(attestation, &id);
+    image_module(attestation, &id, require_certified);
 }
 
 /// The container's crypto policy, which podman sets to FIPS on a FIPS host.
@@ -467,7 +467,7 @@ fn image_id(image: &str) -> Result<String, String> {
 fn run_in_image(image: &str, command: &[&str]) -> Result<Vec<u8>, String> {
     let (program, rest) = command.split_first().ok_or("empty command")?;
     let output = Command::new("podman")
-        .args(["run", "--rm", "--entrypoint", program, image])
+        .args(["run", "--rm", "--pull=never", "--entrypoint", program, image])
         .args(rest)
         .output()
         .map_err(|err| format!("podman run: {err}"))?;

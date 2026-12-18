@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Praxis Contributors
 
-//! The report run as a user runs it, against the fixture projects under
+//! CLI checks for host image probes and reports against the projects under
 //! `tests/fixtures/`. The fixtures have no dependencies, so cargo resolves
 //! them without a network.
 
@@ -86,5 +86,67 @@ fn a_full_report_without_a_binary_fails_closed() {
     assert!(
         text.contains("FAIL  no binary was provided"),
         "and it says why:\n{text}"
+    );
+}
+
+/// Give the child process a local Podman stand-in that records every probe.
+#[cfg(unix)]
+fn record_image_probes(dir: &std::path::Path) {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let podman = dir.join("podman");
+    fs::write(
+        &podman,
+        r#"#!/bin/sh
+case "$1" in
+    image) echo "$INSPECTED_ID" ;;
+    run) echo "$*" >> probes ;;
+    *) exit 1 ;;
+esac
+"#,
+    )
+    .expect("write Podman fixture");
+    fs::set_permissions(podman, fs::Permissions::from_mode(0o700)).expect("make Podman fixture executable");
+}
+
+#[cfg(unix)]
+#[test]
+fn every_image_probe_uses_the_recorded_local_id() {
+    let temp = tempfile::tempdir().expect("create fixture directory");
+    let image_id = "ab".repeat(32);
+    record_image_probes(temp.path());
+    // The real host can fail its own checks. The image probes still run.
+    Command::new(env!("CARGO_BIN_EXE_cargo-fips-check"))
+        .args(["host-check", "--image", "app:latest", "--json", "result.json"])
+        .current_dir(temp.path())
+        .env("PATH", temp.path())
+        .env("INSPECTED_ID", &image_id)
+        .output()
+        .expect("run host-check");
+    check_recorded_identity(temp.path(), &image_id);
+    let probes = std::fs::read_to_string(temp.path().join("probes")).expect("read Podman calls");
+    assert_eq!(probes.lines().count(), 4, "check release, policy, packages and module");
+    for probe in probes.lines() {
+        assert!(probe.split_whitespace().any(|arg| arg == image_id), "{probe}");
+        assert!(probe.contains("--pull=never"), "{probe}");
+        assert!(!probe.contains("app:latest"), "{probe}");
+    }
+}
+
+/// Check both the supplied reference and the ID in the operator's report.
+#[cfg(unix)]
+fn check_recorded_identity(dir: &std::path::Path, image_id: &str) {
+    let report = std::fs::read(dir.join("result.json")).expect("read report");
+    let document: serde_json::Value = serde_json::from_slice(&report).expect("parse report");
+    let facts = document.get("facts").expect("attestation facts");
+    assert_eq!(
+        facts.get("image.reference").and_then(serde_json::Value::as_str),
+        Some("app:latest"),
+        "keep the supplied tag"
+    );
+    assert_eq!(
+        facts.get("image.id").and_then(serde_json::Value::as_str),
+        Some(image_id),
+        "record the inspected ID"
     );
 }

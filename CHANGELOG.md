@@ -8,3 +8,5 @@
   under active CMVP certificate #5573 and report the earlier build under
   historical certificate #4857.
 - Point build reports to the runtime module check on the deployment host.
+- Run all `host-check` image probes against the recorded local image ID,
+  even if a tag changes during the check.
