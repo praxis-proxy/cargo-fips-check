@@ -113,7 +113,7 @@ impl Verdict {
     pub(crate) fn describe(&self, version: &str) -> String {
         match self {
             Self::Validated(module) => format!(
-                "module {version} is {} on CMVP certificate #{} (sunset {}), packages {}; {}",
+                "module {version} ({}) is on active CMVP certificate #{} (sunset {}), packages {}; {}",
                 module.name,
                 module.cmvp_number.as_deref().unwrap_or("?"),
                 module.sunset.as_deref().unwrap_or("?"),
@@ -155,20 +155,30 @@ mod tests {
         assert!(modules.len() >= 2, "the two known builds at least");
         let validated = modules
             .iter()
-            .find(|module| module.status == Status::Active)
-            .expect("one active build");
-        assert_eq!(validated.version, "3.0.7-395c1a240fbfffd8");
-        assert_eq!(validated.cmvp_number.as_deref(), Some("4857"));
-        assert!(validated.sunset.is_some(), "an active certificate has a sunset date");
-        assert!(!validated.packages.is_empty(), "and names its packages");
+            .find(|module| module.version == "3.0.7-cda111b5812c30d4")
+            .expect("the build from the #5573 security policy");
+        assert_eq!(validated.status, Status::Active);
+        assert_eq!(validated.cmvp_number.as_deref(), Some("5573"));
+        assert_eq!(validated.sunset.as_deref(), Some("2029-10-28"));
+        assert_eq!(
+            validated.packages,
+            [
+                "openssl-fips-provider-3.0.7-11.el9_0",
+                "openssl-fips-provider-3.0.7-11.el9_8"
+            ]
+        );
     }
 
     #[test]
     fn verdicts_follow_the_list() {
-        assert!(verdict("3.0.7-395c1a240fbfffd8").validated());
-        let pending = verdict("3.0.7-cda111b5812c30d4");
-        assert!(matches!(pending, Verdict::InProcess(_)), "{pending:?}");
-        assert!(!pending.validated());
+        assert!(verdict("3.0.7-cda111b5812c30d4").validated(), "#5573 is active");
+        let historical = verdict("3.0.7-395c1a240fbfffd8");
+        assert!(
+            matches!(&historical, Verdict::Historical(module) if module.cmvp_number.as_deref() == Some("4857")),
+            "{historical:?}"
+        );
+        assert!(!historical.validated(), "#4857 is historical");
+        assert_eq!(verdict("3.0.7"), Verdict::Unknown);
         assert_eq!(verdict("9.9.9-0000000000000000"), Verdict::Unknown);
     }
 

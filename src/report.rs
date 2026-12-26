@@ -219,17 +219,14 @@ impl Report {
     fn summary(&mut self) {
         self.section("Summary");
         if self.findings.is_empty() {
-            self.lines.push(
-                "  RESULT: no findings. This build is structurally FIPS-ready; run it on a FIPS-enabled RHEL host and \
-                 Red Hat's scanner for the verification result."
-                    .to_owned(),
-            );
+            self.lines
+                .push("  RESULT: no findings. Run Red Hat's scanner on the release image.".to_owned());
             if self.warnings > 0 {
                 self.lines.push(format!("  {} warning(s) above.", self.warnings));
             }
         } else {
             self.lines.push(format!(
-                "  RESULT: {} finding(s), {} warning(s). This build is NOT FIPS compliant yet. What to fix:",
+                "  RESULT: {} finding(s), {} warning(s). See the findings below.",
                 self.findings.len(),
                 self.warnings
             ));
@@ -247,11 +244,11 @@ impl Report {
     fn references(&mut self) {
         self.lines.push(String::new());
         self.lines.push(
-            "  Reference: denylist and symbol rules mirror openshift/check-payload (Rust support, PR #360);".to_owned(),
+            "  Reference: denylist and symbol rules mirror openshift/check-payload (Rust support, PR #360).".to_owned(),
         );
         self.lines.push(
-            "  validated module: RHEL 9 OpenSSL FIPS Provider 3.0.7 (CMVP #4857). See \
-             https://github.com/praxis-proxy/cargo-fips-check."
+            "  To collect runtime module evidence for the deployed image, run \
+             `cargo fips-check host-check --image IMAGE --require-certified` on the FIPS-enabled RHEL host."
                 .to_owned(),
         );
     }
